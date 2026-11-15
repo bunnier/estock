@@ -472,15 +472,17 @@ export class StockService {
     // 更新 displayList
     const cfg = vscode.workspace.getConfiguration('estock');
     const rawDisplay = cfg.get<string[]>('displayList', []);
+    // 空配置实际展示股票池的前几只，切换时必须保留这些有效位置。
+    const effectiveDisplay = rawDisplay?.length ? rawDisplay : currentDisplay;
     let newDisplay: string[];
 
-    if (position < (rawDisplay || []).length) {
+    if (position < effectiveDisplay.length) {
       // 替换已有位置
-      newDisplay = [...(rawDisplay || [])];
+      newDisplay = [...effectiveDisplay];
       newDisplay[position] = pick.symbol;
     } else {
       // 追加到末尾
-      newDisplay = [...(rawDisplay || []), pick.symbol];
+      newDisplay = [...effectiveDisplay, pick.symbol];
     }
 
     await cfg.update('displayList', newDisplay, vscode.ConfigurationTarget.Global);

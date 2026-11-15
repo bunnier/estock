@@ -1013,3 +1013,29 @@ test('showWatchListDetail adds a fund net value column only when the watch list 
     vscode.window.createOutputChannel = originalCreateOutputChannel;
   }
 });
+
+test('switching a fallback display position preserves the other visible stocks', async () => {
+  const originalConfig = vscode.workspace.getConfiguration;
+  const originalPick = vscode.window.showQuickPick;
+  try {
+    for (const position of [0, 1, 2]) {
+      const config = createConfig({
+        watchList: ['601318', '00700', '002027', '601899'],
+        displayList: [],
+        maxDisplay: 3,
+      });
+      vscode.workspace.getConfiguration = () => config;
+      vscode.window.showQuickPick = async items => items.find(item => item.symbol === 'sh601899');
+      const service = new StockService();
+      service.statusBar = { getLastQuote: () => undefined };
+      await service.switchStock(position);
+      const expected = ['sh601318', 'hk00700', 'sz002027'];
+      expected[position] = 'sh601899';
+      assert.deepEqual(config.values.displayList, expected);
+      assert.deepEqual(config.values.watchList, ['601318', '00700', '002027', '601899']);
+    }
+  } finally {
+    vscode.workspace.getConfiguration = originalConfig;
+    vscode.window.showQuickPick = originalPick;
+  }
+});
