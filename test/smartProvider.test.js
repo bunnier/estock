@@ -235,3 +235,25 @@ test('falls back to the complete Tencent quote when Sina returns an invalid pric
     assert.deepEqual(await provider.fetchQuotes(['sh601318']), [fallback]);
   });
 });
+
+test('omits index-only excluded metrics after merging in both auction and regular trading', async () => {
+  for (const time of ['2026-07-03T01:18:00.000Z', '2026-07-03T02:00:00.000Z']) {
+    await withFakeDate(time, async () => {
+      const provider = new SmartProvider();
+      const quote = {
+        symbol: 'sh000001', name: '上证指数', price: 3600, change: 10, changePercent: 0.28,
+        volume: 123456, turnover: 999000000, marketCap: 1000000000,
+        pe: 16, pb: 1, dividendYield: 2,
+      };
+      provider.sina = { fetchQuotes: async () => [quote] };
+      provider.tencent = { fetchQuotes: async () => [{ ...quote, price: 3601, isIndex: true }] };
+      const [result] = await provider.fetchQuotes([quote.symbol]);
+      assert.equal(result.isIndex, true);
+      assert.equal(result.price, time.includes('01:18') ? 3601 : 3600);
+      for (const metric of ['volume', 'turnover', 'marketCap', 'pe', 'pb', 'dividendYield']) {
+        assert.equal(result[metric], undefined, metric);
+      }
+      assert.equal(quote.turnover, 999000000, 'must not mutate the source quote');
+    });
+  }
+});

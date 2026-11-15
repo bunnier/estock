@@ -65,7 +65,18 @@ export class SmartProvider extends DataProvider {
     // 按原始顺序返回
     return symbols.map(s => {
       const quote = quoteMap.get(s);
-      if (quote) return quote;
+      if (quote) {
+        // 在所有来源合并后统一过滤，避免新浪的成交字段重新进入指数行情。
+        return quote.isIndex ? {
+          ...quote,
+          volume: undefined,
+          turnover: undefined,
+          marketCap: undefined,
+          pe: undefined,
+          pb: undefined,
+          dividendYield: undefined,
+        } : quote;
+      }
       return {
         symbol: s,
         name: s,
