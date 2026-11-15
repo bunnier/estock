@@ -219,3 +219,19 @@ test('marks Hong Kong index quotes as delayed', async () => {
     assert.equal(quote.delayed, true);
   });
 });
+
+test('falls back to the complete Tencent quote when Sina returns an invalid price', async () => {
+  await withFakeDate('2026-07-03T02:00:00.000Z', async () => {
+    const provider = new SmartProvider();
+    const fallback = { symbol: 'sh601318', name: '中国平安', price: 50, change: 1, changePercent: 2, time: '10:00:00' };
+    provider.tencent = { fetchQuotes: async () => [fallback] };
+    for (const price of [0, -1, NaN, Infinity]) {
+      provider.sina = { fetchQuotes: async () => [{ ...fallback, name: 'sh601318', price, time: undefined }] };
+      assert.deepEqual(await provider.fetchQuotes(['sh601318']), [fallback]);
+    }
+    // An invalid backup must not replace a valid primary quote.
+    provider.sina = { fetchQuotes: async () => [fallback] };
+    provider.tencent = { fetchQuotes: async () => [{ symbol: fallback.symbol, name: fallback.symbol, price: 0, change: 0, changePercent: 0 }] };
+    assert.deepEqual(await provider.fetchQuotes(['sh601318']), [fallback]);
+  });
+});

@@ -50,6 +50,12 @@ export class SmartProvider extends DataProvider {
           quoteMap.set(quote.symbol, quote);
           continue;
         }
+        // 主行情失败时使用有效的备用行情，包括价格、名称和时间。
+        if ((!Number.isFinite(existing.price) || existing.price <= 0)
+          && Number.isFinite(quote.price) && quote.price > 0) {
+          quoteMap.set(quote.symbol, quote);
+          continue;
+        }
         if (this.hasSupplementalMetrics(quote)) {
           quoteMap.set(quote.symbol, this.mergeSupplementalMetrics(existing, quote));
         }
