@@ -170,12 +170,12 @@ export class TencentProvider extends DataProvider {
 
   private parseValuationMetrics(symbol: string, fields: string[]): { pe?: number; pb?: number; dividendYield?: number } {
     const isHK = symbol.toLowerCase().startsWith('hk');
-    // 基金等品种会把估值字段填成 0，按缺失处理，避免悬浮详情出现 PE：0.00 / PB：0.00。
+    // 零估值按缺失处理；保留亏损或负净资产股票的有效负值。
     const pe = this.parseOptionalNumber(fields[isHK ? 57 : 39]);
     const pb = this.parseOptionalNumber(fields[isHK ? 58 : 46]);
     return {
-      pe: pe !== undefined && pe > 0 ? pe : undefined,
-      pb: pb !== undefined && pb > 0 ? pb : undefined,
+      pe: pe !== undefined && pe !== 0 ? pe : undefined,
+      pb: pb !== undefined && pb !== 0 ? pb : undefined,
       dividendYield: this.parseOptionalNumber(fields[isHK ? 47 : 64]),
     };
   }

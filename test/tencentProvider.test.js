@@ -395,3 +395,25 @@ test('marks index quotes and omits stock-only metrics', () => {
   assert.equal(chinaIndex.pe, undefined);
   assert.equal(chinaIndex.marketCap, undefined);
 });
+
+test('preserves negative stock valuations while omitting zero and invalid values', () => {
+  const provider = new TencentProvider();
+  for (const symbol of ['sh600001', 'hk00700']) {
+    const fields = Array(88).fill('');
+    fields[1] = 'Test';
+    fields[3] = '10';
+    const peIndex = symbol.startsWith('hk') ? 57 : 39;
+    const pbIndex = symbol.startsWith('hk') ? 58 : 46;
+    fields[peIndex] = '-12.5';
+    fields[pbIndex] = '-1.2';
+    const quote = provider.parseLine(symbol, buildTencentLine(symbol, fields));
+    assert.equal(quote.pe, -12.5);
+    assert.equal(quote.pb, -1.2);
+    for (const value of ['0', '', 'N/A', 'Infinity']) {
+      fields[peIndex] = fields[pbIndex] = value;
+      const invalid = provider.parseLine(symbol, buildTencentLine(symbol, fields));
+      assert.equal(invalid.pe, undefined);
+      assert.equal(invalid.pb, undefined);
+    }
+  }
+});
