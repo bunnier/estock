@@ -8,6 +8,23 @@ function buildTencentLine(symbol, fields) {
   return `v_${symbol}="${fields.join('~')}";`;
 }
 
+test('matches reordered Tencent rows by market and symbol when a quote is omitted', async (t) => {
+  const response = [
+    buildTencentLine('r_hkHSI', ['100', '恒生指数', 'HSI', '23525', '23393', '', '', '', '', '']),
+    buildTencentLine('sz000001', ['51', '平安银行', '000001', '11', '10', '', '', '', '', '']),
+    buildTencentLine('sh000001', ['1', '上证指数', '000001', '3500', '3499', '', '', '', '', '']),
+  ].join('\n');
+  t.mock.method(httpClient, 'httpGet', async () => response);
+
+  const quotes = await new TencentProvider().fetchQuotes(['sh999999', 'sh000001', 'sz000001', 'hkHSI']);
+  assert.deepEqual(quotes.map(({ symbol, name, price }) => [symbol, name, price]), [
+    ['sh999999', 'sh999999', 0],
+    ['sh000001', '上证指数', 3500],
+    ['sz000001', '平安银行', 11],
+    ['hkHSI', '恒生指数', 23525],
+  ]);
+});
+
 test('queries realtime Tencent symbol for Hong Kong stocks', async () => {
   const originalHttpGet = httpClient.httpGet;
   let requestedUrl = '';

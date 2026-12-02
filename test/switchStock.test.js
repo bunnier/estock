@@ -13,22 +13,177 @@ Module._load = function patchedLoad(request, parent, isMain) {
 
 const { StockService } = require('../out/stockService');
 
-function createConfig(initial) {
+function createConfig(initial, workspace = {}, defaults = {}) {
   const values = structuredClone(initial);
+  const workspaceValues = structuredClone(workspace);
   const updates = [];
 
   return {
     values,
+    workspaceValues,
     updates,
     get(key, fallback) {
-      return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : fallback;
+      return workspaceValues[key] ?? values[key] ?? defaults[key] ?? fallback;
     },
-    async update(key, value) {
-      values[key] = value;
-      updates.push({ key, value });
+    inspect(key) {
+      return { workspaceValue: workspaceValues[key], globalValue: values[key], defaultValue: defaults[key] };
+    },
+    async update(key, value, target) {
+      assert.ok([vscode.ConfigurationTarget.Global, vscode.ConfigurationTarget.Workspace].includes(target));
+      const layer = target === vscode.ConfigurationTarget.Workspace ? workspaceValues : values;
+      layer[key] = value;
+      updates.push({ key, value, target });
     },
   };
 }
+
+test('adding a stock respects an explicitly empty workspace watch list', async t => {
+  const config = createConfig({ watchList: ['sh600519'] }, { watchList: [] });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  const service = new StockService();
+  service.provider = { fetchQuotes: async () => [{ price: 10 }] };
+  await service.addStockByInput('00700');
+
+  assert.deepEqual(config.values.watchList, ['sh600519']);
+  assert.deepEqual(config.workspaceValues.watchList, ['hk00700']);
+});
+
+test('adding to the default stock pool keeps the global preference', async t => {
+  const config = createConfig({}, {}, { watchList: ['sh600519'] });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  const service = new StockService();
+  service.provider = { fetchQuotes: async () => [{ price: 10 }] };
+  await service.addStockByInput('00700');
+
+  assert.deepEqual(config.values.watchList, ['sh600519', 'hk00700']);
+  assert.deepEqual(config.workspaceValues, {});
+});
+
+test('a pending add is cancelled when the workspace watch list is cleared', async t => {
+  const config = createConfig({ watchList: ['sh600519'] }, { watchList: ['sh601318'] });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  const warning = t.mock.method(vscode.window, 'showWarningMessage', () => {});
+  const service = new StockService();
+  service.provider = { fetchQuotes: async () => {
+    delete config.workspaceValues.watchList;
+    return [{ price: 10 }];
+  } };
+  await service.addStockByInput('00700');
+
+  assert.deepEqual(config.values.watchList, ['sh600519']);
+  assert.deepEqual(config.workspaceValues, {});
+  assert.deepEqual(config.updates, []);
+  assert.equal(warning.mock.callCount(), 1);
+});
+
+test('a pending switch preserves changes to other slots in the same scope', async t => {
+  const config = createConfig({ watchList: ['sh600519', 'hk00700', 'sz002027', 'sh601318'] }, {
+    displayList: ['sh600519', 'hk00700'],
+  });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  t.mock.method(vscode.window, 'showQuickPick', async items => {
+    config.workspaceValues.displayList = ['sh600519', 'sz002027'];
+    return items.find(item => item.symbol === 'sh601318');
+  });
+  const service = new StockService();
+  service.statusBar = { getLastQuote: () => undefined };
+  await service.switchStock(0);
+
+  assert.deepEqual(config.workspaceValues.displayList, ['sh601318', 'sz002027']);
+});
+
+test('clearing a display override while choosing does not recreate it for a workspace pool', async t => {
+  const config = createConfig({ displayList: ['sh600519'] }, {
+    watchList: ['sh600519', 'hk00700'], displayList: ['sh600519'],
+  });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  t.mock.method(vscode.window, 'showQuickPick', async items => {
+    delete config.workspaceValues.displayList;
+    return items.find(item => item.symbol === 'hk00700');
+  });
+  const service = new StockService();
+  service.statusBar = { getLastQuote: () => undefined };
+  await service.switchStock(0);
+
+  assert.deepEqual(config.updates, []);
+});
+
+test('the remove picker cannot delete from another scope if the workspace pool is cleared', async t => {
+  const config = createConfig({ watchList: ['hk00700'] }, { watchList: ['hk00700'] });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  t.mock.method(vscode.window, 'showQuickPick', async items => {
+    delete config.workspaceValues.watchList;
+    return items[0];
+  });
+  const service = new StockService();
+  service.statusBar = { getLastQuote: () => ({ name: '腾讯控股' }) };
+  await service.showRemoveStock();
+
+  assert.deepEqual(config.updates, []);
+});
+
+test('removing from a workspace pool keeps inherited display changes in that workspace', async t => {
+  const globalSettings = { watchList: ['sh600519'], displayList: ['00700', 'sh600519'] };
+  const config = createConfig(globalSettings, { watchList: ['00700', 'sz002027'] });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  await new StockService().removeStock('hk00700');
+
+  assert.deepEqual(config.values, globalSettings);
+  assert.deepEqual(config.workspaceValues, { watchList: ['sz002027'], displayList: ['sh600519'] });
+});
+
+test('removing from a global pool respects a separate workspace display override', async t => {
+  const config = createConfig(
+    { watchList: ['sh600519', '00700'], displayList: ['sh600519'] },
+    { displayList: ['00700'] },
+  );
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  await new StockService().removeStock('hk00700');
+
+  assert.deepEqual(config.values, { watchList: ['sh600519'], displayList: ['sh600519'] });
+  assert.deepEqual(config.workspaceValues, { displayList: [] });
+});
+
+test('removing a hidden stock leaves the display list inherited', async t => {
+  const config = createConfig({}, { watchList: ['sh600519', '00700'] }, { displayList: ['sh600519'] });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  await new StockService().removeStock('hk00700');
+
+  assert.deepEqual(config.values, {});
+  assert.deepEqual(config.workspaceValues, { watchList: ['sh600519'] });
+});
+
+test('switching a stock respects workspace display, pool and fallback-size overrides', async t => {
+  const globalSettings = { watchList: ['sh600519', 'hk00700'], displayList: [], maxDisplay: 2 };
+  t.mock.method(vscode.window, 'showQuickPick', async items => items.find(item => item.symbol === 'hk00700'));
+  const service = new StockService();
+  service.statusBar = { getLastQuote: () => undefined };
+
+  const cases = [
+    { workspace: { displayList: ['sh600519'] }, expected: ['hk00700'] },
+    { workspace: { watchList: ['sz002027', 'sh600519', 'hk00700'] }, expected: ['hk00700', 'sh600519'] },
+    { workspace: { maxDisplay: 1 }, expected: ['hk00700'] },
+  ];
+  for (const { workspace, expected } of cases) {
+    const config = createConfig(globalSettings, workspace);
+    const read = t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+    await service.switchStock(0);
+    assert.deepEqual(config.values, globalSettings);
+    assert.deepEqual(config.workspaceValues, { ...workspace, displayList: expected });
+    read.mock.restore();
+  }
+});
+
+test('selecting the current fallback stock keeps the display configuration inherited', async t => {
+  const config = createConfig({ watchList: ['sh600519'] }, {}, { displayList: [] });
+  t.mock.method(vscode.workspace, 'getConfiguration', () => config);
+  t.mock.method(vscode.window, 'showQuickPick', async items => items[0]);
+  const service = new StockService();
+  service.statusBar = { getLastQuote: () => undefined };
+  await service.switchStock(0);
+
+  assert.deepEqual(config.updates, []);
+});
 
 test('switchStock without a command argument asks for the display position first', async () => {
   const config = createConfig({

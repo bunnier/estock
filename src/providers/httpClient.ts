@@ -19,6 +19,10 @@ export function httpGet(
   return new Promise((resolve, reject) => {
     const req = https.get(url, { headers, timeout: 8000 }, (res) => {
       const chunks: Buffer[] = [];
+      res.on('error', reject);
+      res.on('close', () => {
+        if (!res.complete) reject(new Error('incomplete HTTP response'));
+      });
       res.on('data', (chunk: Buffer) => { chunks.push(chunk); });
       res.on('end', () => {
         const buf = Buffer.concat(chunks);

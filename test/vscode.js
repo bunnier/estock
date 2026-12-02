@@ -52,6 +52,7 @@ const window = {
 module.exports = {
   ConfigurationTarget: {
     Global: 1,
+    Workspace: 2,
   },
   ProgressLocation: {
     Notification: 15,

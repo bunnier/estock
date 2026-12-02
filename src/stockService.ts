@@ -128,6 +128,22 @@ function stockQuickPickItem(symbol: string, name?: string, quote?: Quote) {
   };
 }
 
+/** 记录组成列表的工作区覆盖；仅回退到股票池展示时使用 maxDisplay。 */
+function listConfiguration(...keys: string[]) {
+  const cfg = vscode.workspace.getConfiguration('estock');
+  const overrides = keys.filter(key =>
+    (key !== 'maxDisplay' || !cfg.get<string[]>('displayList')?.length)
+    && cfg.inspect(key)?.workspaceValue !== undefined);
+  const target = overrides.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  return { cfg, overrides, target };
+}
+
+function listScopeChanged(before: string[], after: string[]): boolean {
+  if (before.length === after.length && before.every((key, i) => key === after[i])) return false;
+  vscode.window.showWarningMessage('股票列表的设置范围已更改，请重新操作。');
+  return true;
+}
+
 export class StockService {
   private provider!: DataProvider;
   private statusBar!: StatusBarManager;
@@ -303,11 +319,10 @@ export class StockService {
 
   /** 添加股票到股票池 */
   async addStock(symbol: string): Promise<void> {
-    const raw = vscode.workspace.getConfiguration('estock')
-      .get<string[]>('watchList', []);
+    const original = listConfiguration('watchList');
     const normalized = normalizeSymbols([symbol])[0];
 
-    const existing = normalizeSymbols(raw || []);
+    const existing = normalizeSymbols(original.cfg.get<string[]>('watchList', []) || []);
     if (existing.includes(normalized)) {
       vscode.window.showWarningMessage(`股票 ${stripPrefix(normalized)} 已在股票池中`);
       return;
@@ -325,9 +340,11 @@ export class StockService {
       return;
     }
 
-    const newList = [...(raw || []), normalized];
-    await vscode.workspace.getConfiguration('estock')
-      .update('watchList', newList, vscode.ConfigurationTarget.Global);
+    const latest = listConfiguration('watchList');
+    if (listScopeChanged(original.overrides, latest.overrides)) return;
+    const raw = latest.cfg.get<string[]>('watchList', []) || [];
+    if (normalizeSymbols(raw).includes(normalized)) return;
+    await latest.cfg.update('watchList', [...raw, normalized], latest.target);
     vscode.window.showInformationMessage(`已添加 ${stripPrefix(normalized)} 到股票池`);
   }
 
@@ -384,6 +401,7 @@ export class StockService {
       return;
     }
 
+    const original = listConfiguration('watchList', 'displayList');
     if (symbols.some(symbol => !this.statusBar.getLastQuote(symbol)?.name)) {
       await this.waitForActiveRefresh();
       const missingSymbols = symbols.filter(symbol => !this.statusBar.getLastQuote(symbol)?.name);
@@ -401,27 +419,34 @@ export class StockService {
       },
     );
     if (pick) {
-      await this.removeStock(pick.symbol);
+      await this.removeStock(pick.symbol, original.overrides);
     }
   }
 
   /** 从股票池移除 */
-  async removeStock(symbol: string): Promise<void> {
-    const cfg = vscode.workspace.getConfiguration('estock');
-    const raw = cfg.get<string[]>('watchList', []);
-    if (!raw || raw.length === 0) return;
-
+  async removeStock(symbol: string, originalOverrides?: string[]): Promise<void> {
+    const display = listConfiguration('watchList', 'displayList');
+    if (originalOverrides && listScopeChanged(originalOverrides, display.overrides)) return;
     const target = normalizeSymbols([symbol])[0];
-    const newWatchList = raw.filter(s => normalizeSymbols([s])[0] !== target);
+    if (!this.watchList.includes(target)) return;
 
     // 同时从 displayList 中移除
-    const rawDisplay = cfg.get<string[]>('displayList', []);
-    const newDisplayList = (rawDisplay || []).filter(s =>
+    const rawDisplay = display.cfg.get<string[]>('displayList', []) || [];
+    const newDisplayList = rawDisplay.filter(s =>
       normalizeSymbols([s])[0] !== target
     );
 
-    await cfg.update('watchList', newWatchList, vscode.ConfigurationTarget.Global);
-    await cfg.update('displayList', newDisplayList, vscode.ConfigurationTarget.Global);
+    const watchOverrides = display.overrides.filter(key => key === 'watchList');
+    if (newDisplayList.length !== rawDisplay.length) {
+      await display.cfg.update('displayList', newDisplayList, display.target);
+    }
+    const watch = listConfiguration('watchList');
+    if (listScopeChanged(watchOverrides, watch.overrides)) return;
+    const raw = watch.cfg.get<string[]>('watchList', []) || [];
+    const newWatchList = raw.filter(s => normalizeSymbols([s])[0] !== target);
+    if (newWatchList.length !== raw.length) {
+      await watch.cfg.update('watchList', newWatchList, watch.target);
+    }
     vscode.window.showInformationMessage(`已从股票池移除 ${stripPrefix(target)}`);
   }
 
@@ -437,6 +462,8 @@ export class StockService {
     }
 
     const currentDisplay = this.displayList;
+    const original = listConfiguration('watchList', 'displayList', 'maxDisplay');
+
     if (position === undefined || !Number.isInteger(position)) {
       const positionPick = await vscode.window.showQuickPick(
         currentDisplay.map((symbol, index) => {
@@ -469,11 +496,16 @@ export class StockService {
     );
     if (!pick) return;
 
-    // 更新 displayList
-    const cfg = vscode.workspace.getConfiguration('estock');
-    const rawDisplay = cfg.get<string[]>('displayList', []);
+    const latest = listConfiguration('watchList', 'displayList', 'maxDisplay');
+    if (listScopeChanged(original.overrides, latest.overrides)) return;
+    if (!this.watchList.includes(pick.symbol)) {
+      vscode.window.showWarningMessage('所选股票已从股票池移除，请重新选择。');
+      return;
+    }
     // 空配置实际展示股票池的前几只，切换时必须保留这些有效位置。
-    const effectiveDisplay = rawDisplay?.length ? rawDisplay : currentDisplay;
+    const rawDisplay = latest.cfg.get<string[]>('displayList', []);
+    const effectiveDisplay = rawDisplay?.length ? rawDisplay : this.displayList;
+    if (normalizeSymbols(effectiveDisplay)[position] === pick.symbol) return;
     let newDisplay: string[];
 
     if (position < effectiveDisplay.length) {
@@ -485,7 +517,7 @@ export class StockService {
       newDisplay = [...effectiveDisplay, pick.symbol];
     }
 
-    await cfg.update('displayList', newDisplay, vscode.ConfigurationTarget.Global);
+    await latest.cfg.update('displayList', newDisplay, latest.target);
     // 配置变化会自动触发 onConfigChanged → reload + refresh
   }
 

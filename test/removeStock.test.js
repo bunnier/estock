@@ -18,6 +18,7 @@ test('remove command shows cached names and removes the selected symbol', async 
   const handlers = new Map();
   t.mock.method(vscode.workspace, 'getConfiguration', () => ({
     get: (key, fallback) => values[key] ?? fallback,
+    inspect: key => ({ globalValue: values[key] }),
     update: async (key, value) => { values[key] = value; },
   }));
   t.mock.method(vscode.commands, 'registerCommand', (command, handler) => {
@@ -50,6 +51,7 @@ test('remove command shows cached names and removes the selected symbol', async 
 function setupService(t, watchList, cachedQuotes, fetchQuotes) {
   t.mock.method(vscode.workspace, 'getConfiguration', () => ({
     get: (key, fallback) => key === 'watchList' ? watchList : fallback,
+    inspect: key => ({ globalValue: key === 'watchList' ? watchList : undefined }),
   }));
   const service = new StockService();
   const cache = new Map(cachedQuotes.map(quote => [quote.symbol, quote]));

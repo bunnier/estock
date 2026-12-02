@@ -26,26 +26,23 @@ export class TencentProvider extends DataProvider {
 
     const querySymbols = symbols.map(symbol => this.toQuerySymbol(symbol));
     const url = `https://qt.gtimg.cn/q=${querySymbols.join(',')}`;
-    const results: Quote[] = [];
 
     try {
       const text = await httpGet(url, {
         'Referer': 'https://gu.qq.com',
       });
 
-      const lines = text.trim().split('\n');
-
-      for (let i = 0; i < symbols.length; i++) {
-        const line = lines[i] || '';
-        const quote = this.parseLine(symbols[i], line);
-        results.push(quote);
+      // 无效代码可能被省略。用响应里的市场和代码匹配，港股响应可能带有 r_ 前缀。
+      const linesBySymbol = new Map<string, string>();
+      for (const line of text.split('\n')) {
+        const match = line.match(/^\s*v_(?:r_)?(\w+)="/);
+        if (match) linesBySymbol.set(match[1].toLowerCase(), line);
       }
+      return symbols.map(symbol => this.parseLine(symbol, linesBySymbol.get(symbol.toLowerCase()) ?? ''));
     } catch (e) {
       console.warn('[estock:tencent] fetchQuotes failed', e);
       return symbols.map(s => this.emptyQuote(s));
     }
-
-    return results;
   }
 
   private parseLine(symbol: string, line: string): Quote {
