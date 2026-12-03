@@ -6,15 +6,25 @@ const { PassThrough } = require('node:stream');
 const test = require('node:test');
 const { httpGet } = require('../out/providers/httpClient');
 
-function mockResponses(t, send) {
+function mockResponses(t, send, statusCode = 200) {
   t.mock.method(https, 'get', (_url, _options, onResponse) => {
     const response = new PassThrough();
     response.complete = false;
+    response.statusCode = statusCode;
     onResponse(response);
     send(response);
     return new EventEmitter();
   });
 }
+
+test('rejects an HTTP failure even when the response body is a valid holiday list', async t => {
+  mockResponses(t, response => {
+    response.complete = true;
+    response.end('[]');
+  }, 503);
+
+  await assert.rejects(httpGet('https://example.test'), /status 503/);
+});
 
 test('rejects a response stream error after receiving partial data', async t => {
   const reset = new Error('connection reset');

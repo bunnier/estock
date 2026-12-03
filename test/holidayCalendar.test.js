@@ -36,3 +36,28 @@ for (const offline of [false, true]) {
     }
   });
 }
+
+test('uses the 2027 mainland and Hong Kong calendars offline throughout the year', async t => {
+  const request = t.mock.method(httpClient, 'httpGet', async () => { throw new Error('offline'); });
+  const calendar = new HolidayCalendar();
+  const mainlandWeekdayClosures = new Set([
+    '01-01', '02-05', '02-08', '02-09', '02-10', '02-11', '02-12', '04-05',
+    '05-03', '05-04', '05-05', '06-09', '09-15', '10-01', '10-04', '10-05', '10-06', '10-07',
+  ]);
+  const hongKongWeekdayClosures = new Set([
+    '01-01', '02-08', '02-09', '03-26', '03-29', '04-05', '05-13',
+    '06-09', '07-01', '09-16', '10-01', '10-08', '12-27',
+  ]);
+
+  const morning = new Date('2027-01-01T10:00:00+08:00');
+  while (morning.getUTCFullYear() === 2027) {
+    const day = morning.toISOString().slice(5, 10);
+    const weekend = morning.getUTCDay() === 0 || morning.getUTCDay() === 6;
+    assert.equal(await getMarketStatusForSymbol('sh601318', morning, calendar),
+      weekend || mainlandWeekdayClosures.has(day) ? 'closed' : 'open', `Mainland on ${day}`);
+    assert.equal(await getMarketStatusForSymbol('hk00700', morning, calendar),
+      weekend || hongKongWeekdayClosures.has(day) ? 'closed' : 'open', `Hong Kong on ${day}`);
+    morning.setUTCDate(morning.getUTCDate() + 1);
+  }
+  assert.equal(request.mock.callCount(), 0);
+});

@@ -39,15 +39,38 @@ const EXCHANGE_HOLIDAYS_2026: Record<MarketCode, Set<string>> = {
   ]),
 };
 
-function cacheKey(market: MarketCode, year: number): string {
-  return `${market}:${year}`;
+// A 股暂按国务院办公厅国办发明电〔2026〕10 号安排，待交易所公布后核对。
+// 港股全年休市和半日市均依据港交所通告 CT/077/26。
+const HOLIDAYS_2027: Record<MarketCode, Set<string>> = {
+  cn: new Set([
+    '2027-01-01', '2027-01-02', '2027-01-03',
+    '2027-02-05', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09',
+    '2027-02-10', '2027-02-11', '2027-02-12', '2027-02-13',
+    '2027-04-03', '2027-04-04', '2027-04-05',
+    '2027-05-01', '2027-05-02', '2027-05-03', '2027-05-04', '2027-05-05',
+    '2027-06-09', '2027-09-15',
+    '2027-10-01', '2027-10-02', '2027-10-03', '2027-10-04', '2027-10-05', '2027-10-06', '2027-10-07',
+  ]),
+  hk: new Set([
+    '2027-01-01', '2027-02-08', '2027-02-09', '2027-03-26', '2027-03-29',
+    '2027-04-05', '2027-05-13', '2027-06-09', '2027-07-01', '2027-09-16',
+    '2027-10-01', '2027-10-08', '2027-12-27',
+  ]),
+};
+
+const BUILT_IN_HOLIDAYS: Partial<Record<number, Record<MarketCode, Set<string>>>> = {
+  2026: EXCHANGE_HOLIDAYS_2026,
+  2027: HOLIDAYS_2027,
+};
+
+const HK_HALF_TRADING_DAYS = new Set(['2027-02-05', '2027-12-24', '2027-12-31']);
+
+export function isHKHalfTradingDay(dateKey: string): boolean {
+  return HK_HALF_TRADING_DAYS.has(dateKey);
 }
 
-function fallbackHolidays(market: MarketCode, year: number): Set<string> {
-  if (year === 2026) {
-    return new Set(EXCHANGE_HOLIDAYS_2026[market]);
-  }
-  return new Set();
+function cacheKey(market: MarketCode, year: number): string {
+  return `${market}:${year}`;
 }
 
 function isPublicHoliday(holiday: NagerHoliday): boolean {
@@ -58,7 +81,8 @@ function isPublicHoliday(holiday: NagerHoliday): boolean {
 }
 
 export class HolidayCalendar {
-  private cache = new Map<string, Promise<Set<string>>>();
+  private static readonly RETRY_DELAY_MS = 60_000;
+  private cache = new Map<string, { holidays: Promise<Set<string>>; retryAt: number }>();
 
   async isHoliday(market: MarketCode, dateKey: string): Promise<boolean> {
     const year = Number(dateKey.slice(0, 4));
@@ -67,34 +91,37 @@ export class HolidayCalendar {
   }
 
   private getHolidays(market: MarketCode, year: number): Promise<Set<string>> {
-    // 完整年度表是权威数据，不能被在线 API 的不完整结果覆盖。
-    if (year === 2026) return Promise.resolve(new Set(EXCHANGE_HOLIDAYS_2026[market]));
+    const local = BUILT_IN_HOLIDAYS[year]?.[market];
+    if (local) return Promise.resolve(local);
     const key = cacheKey(market, year);
     const cached = this.cache.get(key);
-    if (cached) {
-      return cached;
+    if (cached && Date.now() < cached.retryAt) {
+      return cached.holidays;
     }
 
-    const loaded = this.fetchHolidays(market, year);
-    this.cache.set(key, loaded);
-    return loaded;
+    const entry = {
+      retryAt: Infinity,
+      holidays: this.fetchHolidays(market, year).catch(error => {
+        console.warn(`[estock] holiday api failed for ${COUNTRY_BY_MARKET[market]}/${year}`, error);
+        // 同一市场的多只股票共享本次失败结果，冷却结束后按需重试。
+        entry.retryAt = Date.now() + HolidayCalendar.RETRY_DELAY_MS;
+        return new Set<string>();
+      }),
+    };
+    this.cache.set(key, entry);
+    return entry.holidays;
   }
 
   private async fetchHolidays(market: MarketCode, year: number): Promise<Set<string>> {
     const country = COUNTRY_BY_MARKET[market];
     const url = `https://date.nager.at/api/v4/Holidays/${country}/${year}`;
 
-    try {
-      const text = await httpGet(url, {}, 'utf-8');
-      const holidays = JSON.parse(text) as NagerHoliday[];
-      return new Set(
-        holidays
-          .filter(h => typeof h.date === 'string' && isPublicHoliday(h))
-          .map(h => h.date),
-      );
-    } catch (e) {
-      console.warn(`[estock] holiday api failed for ${country}/${year}`, e);
-      return fallbackHolidays(market, year);
-    }
+    const text = await httpGet(url, {}, 'utf-8');
+    const holidays = JSON.parse(text) as NagerHoliday[];
+    return new Set(
+      holidays
+        .filter(h => typeof h.date === 'string' && isPublicHoliday(h))
+        .map(h => h.date),
+    );
   }
 }

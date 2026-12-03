@@ -18,7 +18,10 @@
  *   - 下午持续交易：13:00-16:00
  *   - 收盘竞价：16:00-16:10（港股随机收市，取16:10）
  *   - 收盘后延迟刷新：16:10-16:25
+ *   - 半日市的收盘竞价最迟在 12:10 结束，收盘后延迟刷新至 12:25。
  */
+
+import { isHKHalfTradingDay } from './holidayCalendar';
 
 export type MarketCode = 'cn' | 'hk';
 export type MarketStatus = 'open' | 'settling' | 'closed';
@@ -32,29 +35,37 @@ interface TimeRange {
   end: number;
 }
 
-/** A 股有行情数据的时段（含集合竞价）。 */
-const A_STOCK_RANGES: TimeRange[] = [
-  { start: 9 * 60 + 15,  end: 11 * 60 + 30 }, // 开盘集合竞价 + 上午连续竞价。
-  { start: 13 * 60,      end: 15 * 60 },       // 下午连续竞价。
-];
+interface MarketSession {
+  open: TimeRange[];
+  settling: TimeRange[];
+}
 
-/** A 股收盘/午间后的延迟刷新时段。 */
-const A_STOCK_SETTLING_RANGES: TimeRange[] = [
-  { start: 11 * 60 + 31, end: 11 * 60 + 35 },
-  { start: 15 * 60 + 1,  end: 15 * 60 + 5 },
-];
+const A_STOCK_SESSION: MarketSession = {
+  open: [
+    { start: 9 * 60 + 15, end: 11 * 60 + 30 },
+    { start: 13 * 60, end: 15 * 60 },
+  ],
+  settling: [
+    { start: 11 * 60 + 31, end: 11 * 60 + 35 },
+    { start: 15 * 60 + 1, end: 15 * 60 + 5 },
+  ],
+};
 
-/** 港股有行情数据的时段（含集合竞价）。 */
-const HK_STOCK_RANGES: TimeRange[] = [
-  { start: 9 * 60,       end: 12 * 60 },       // 开市前竞价 + 上午持续交易。
-  { start: 13 * 60,      end: 16 * 60 + 10 },  // 下午持续交易 + 收盘竞价。
-];
+const HK_STOCK_SESSION: MarketSession = {
+  open: [
+    { start: 9 * 60, end: 12 * 60 },
+    { start: 13 * 60, end: 16 * 60 + 10 },
+  ],
+  settling: [
+    { start: 12 * 60 + 1, end: 12 * 60 + 15 },
+    { start: 16 * 60 + 11, end: 16 * 60 + 25 },
+  ],
+};
 
-/** 港股收盘/午间后的延迟刷新时段。 */
-const HK_STOCK_SETTLING_RANGES: TimeRange[] = [
-  { start: 12 * 60 + 1,      end: 12 * 60 + 15 },
-  { start: 16 * 60 + 11,     end: 16 * 60 + 25 },
-];
+const HK_HALF_DAY_SESSION: MarketSession = {
+  open: [{ start: 9 * 60, end: 12 * 60 + 10 }],
+  settling: [{ start: 12 * 60 + 11, end: 12 * 60 + 25 }],
+};
 
 interface ZonedDateParts {
   year: number;
@@ -113,41 +124,33 @@ function getMarketFromSymbol(symbol: string): MarketCode {
   return symbol.toLowerCase().startsWith('hk') ? 'hk' : 'cn';
 }
 
-async function isMarketOpenForMarket(
-  market: MarketCode,
-  date: Date,
-  ranges: TimeRange[],
-  holidayChecker?: HolidayChecker,
-): Promise<boolean> {
-  const parts = getZonedDateParts(date, market);
-  if (!isWorkday(parts)) return false;
-  if (holidayChecker && await holidayChecker.isHoliday(market, parts.dateKey)) return false;
-  return inRanges(parts, ranges);
+function getMarketSession(market: MarketCode, dateKey: string): MarketSession {
+  if (market === 'cn') return A_STOCK_SESSION;
+  return isHKHalfTradingDay(dateKey) ? HK_HALF_DAY_SESSION : HK_STOCK_SESSION;
 }
 
 async function getMarketStatusForMarket(
   market: MarketCode,
   date: Date,
-  openRanges: TimeRange[],
-  settlingRanges: TimeRange[],
   holidayChecker?: HolidayChecker,
 ): Promise<MarketStatus> {
   const parts = getZonedDateParts(date, market);
   if (!isWorkday(parts)) return 'closed';
   if (holidayChecker && await holidayChecker.isHoliday(market, parts.dateKey)) return 'closed';
-  if (inRanges(parts, openRanges)) return 'open';
-  if (inRanges(parts, settlingRanges)) return 'settling';
+  const session = getMarketSession(market, parts.dateKey);
+  if (inRanges(parts, session.open)) return 'open';
+  if (inRanges(parts, session.settling)) return 'settling';
   return 'closed';
 }
 
 /** 判断当前是否处于 A 股交易时段（含集合竞价）。 */
-export function isAStockOpen(date: Date = new Date(), holidayChecker?: HolidayChecker): Promise<boolean> {
-  return isMarketOpenForMarket('cn', date, A_STOCK_RANGES, holidayChecker);
+export async function isAStockOpen(date: Date = new Date(), holidayChecker?: HolidayChecker): Promise<boolean> {
+  return await getMarketStatusForMarket('cn', date, holidayChecker) === 'open';
 }
 
 /** 判断当前是否处于港股交易时段（含集合竞价）。 */
-export function isHKStockOpen(date: Date = new Date(), holidayChecker?: HolidayChecker): Promise<boolean> {
-  return isMarketOpenForMarket('hk', date, HK_STOCK_RANGES, holidayChecker);
+export async function isHKStockOpen(date: Date = new Date(), holidayChecker?: HolidayChecker): Promise<boolean> {
+  return await getMarketStatusForMarket('hk', date, holidayChecker) === 'open';
 }
 
 /** 返回指定股票所属市场当前状态。 */
@@ -156,22 +159,16 @@ export function getMarketStatusForSymbol(
   date: Date = new Date(),
   holidayChecker?: HolidayChecker,
 ): Promise<MarketStatus> {
-  const market = getMarketFromSymbol(symbol);
-  return market === 'hk'
-    ? getMarketStatusForMarket('hk', date, HK_STOCK_RANGES, HK_STOCK_SETTLING_RANGES, holidayChecker)
-    : getMarketStatusForMarket('cn', date, A_STOCK_RANGES, A_STOCK_SETTLING_RANGES, holidayChecker);
+  return getMarketStatusForMarket(getMarketFromSymbol(symbol), date, holidayChecker);
 }
 
 /** 判断指定股票当前是否处于所属市场交易时段。 */
-export function isMarketOpenForSymbol(
+export async function isMarketOpenForSymbol(
   symbol: string,
   date: Date = new Date(),
   holidayChecker?: HolidayChecker,
 ): Promise<boolean> {
-  const market = getMarketFromSymbol(symbol);
-  return market === 'hk'
-    ? isHKStockOpen(date, holidayChecker)
-    : isAStockOpen(date, holidayChecker);
+  return await getMarketStatusForSymbol(symbol, date, holidayChecker) === 'open';
 }
 
 /** 判断传入股票中是否至少有一个处于交易时段。 */

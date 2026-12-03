@@ -20,6 +20,11 @@ export function httpGet(
     const req = https.get(url, { headers, timeout: 8000 }, (res) => {
       const chunks: Buffer[] = [];
       res.on('error', reject);
+      if (res.statusCode === undefined || res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error(`HTTP request failed with status ${res.statusCode}`));
+        return;
+      }
       res.on('close', () => {
         if (!res.complete) reject(new Error('incomplete HTTP response'));
       });

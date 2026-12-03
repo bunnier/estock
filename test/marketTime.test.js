@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const {
+  isHKStockOpen,
   isMarketOpenForSymbol,
   isAnyMarketOpenForSymbols,
   getMarketStatusForSymbol,
@@ -20,6 +21,30 @@ test('keeps China and Hong Kong market states independent', async () => {
 
   assert.equal(await isMarketOpenForSymbol('sh601318', date, hkHolidayOnly), true);
   assert.equal(await isMarketOpenForSymbol('hk00700', date, hkHolidayOnly), false);
+});
+
+test('ends Hong Kong half-day trading after the noon auction and delayed refresh', async () => {
+  const statusAt = (time) => getMarketStatusForSymbol('hk00700', new Date(`2027-02-05T${time}:00+08:00`));
+
+  assert.equal(await statusAt('08:59'), 'closed');
+  assert.equal(await statusAt('09:00'), 'open');
+  assert.equal(await statusAt('12:10'), 'open');
+  assert.equal(await statusAt('12:11'), 'settling');
+  assert.equal(await statusAt('12:25'), 'settling');
+  assert.equal(await statusAt('12:26'), 'closed');
+  assert.equal(await statusAt('13:00'), 'closed');
+  assert.equal(await statusAt('16:15'), 'closed');
+});
+
+test('uses the Hong Kong half-day schedule on both year-end eves', async () => {
+  const christmasEve = new Date('2027-12-24T13:00:00+08:00');
+  const newYearsEve = new Date('2027-12-31T13:00:00+08:00');
+  const regularDay = new Date('2027-12-30T13:00:00+08:00');
+
+  assert.equal(await isHKStockOpen(christmasEve), false);
+  assert.equal(await isAnyMarketOpenForSymbols(['hk00700'], newYearsEve), false);
+  assert.equal(await isMarketOpenForSymbol('sh601318', christmasEve), true);
+  assert.equal(await isHKStockOpen(regularDay), true);
 });
 
 test('uses market timezone instead of local timezone', async () => {
